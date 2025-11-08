@@ -1,36 +1,40 @@
+import sys
 import socket
-import argparse
 import pickle
 
-UDP_IP = "127.0.0.1"
-UDP_PORT = 6006
+class Client:
+    local_ip = "127.0.0.1"
+    local_port = 6006
+    server_address = (local_ip, local_port)
 
-def send_message(sender: str, receiver: str, message: str):
-    pass
+    # create a client socket
+    client_socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
 
-if __name__ == "__main__":
+    def __init__(self, user_name: str):
+        self.connect_server()
+        self.login(user_name)
+        
     
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--name")
-    parser.add_argument("--receiver")
-    parser.add_argument("--content")
-    args = parser.parse_args()
+    def connect_server(self) -> None:
+        self.client_socket.connect(self.server_address)
 
-    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    def login(self, user_name: str) -> None:
+        message = user_name
+        self.client_socket.send(message.encode('utf-8'))
+        self.get_response()
     
-    message = {"name" : args.name, "message" : args.content, "receiver" : args.receiver}
+    def get_response(self):
+        data, server = self.client_socket.recvfrom(1024)
+        unpickled_data = pickle.loads(data)
+        print(f"{unpickled_data}") 
+        
+eric = Client("Eric")
 
-    s.sendto(pickle.dumps(message), (UDP_IP, UDP_PORT)) 
-
-    print(f"Sent message from {message["name"]} to {message["receiver"]}")
-
-    data, addr = s.recvfrom(1204)
-    
-    deserialized_data = pickle.loads(data) 
-    if isinstance(deserialized_data, str):
-        print(deserialized_data)
-    else:
-        print(f"Received response: {deserialized_data["response"]} from {addr}")
-        print(f"Online users: {deserialized_data["online_users"]}")
-
-    
+"""
+client                                         server
+create socket
+log in with user name                          validate and record the port number for this user name
+get online users list                          update and broadcast the list of online users                           
+wait for input (receiver and message)          send the message to the receiver
+listen to the server                          
+"""
