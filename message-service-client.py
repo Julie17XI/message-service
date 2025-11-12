@@ -3,35 +3,40 @@ import socket
 import pickle
 
 class Client:
-    local_ip = "127.0.0.1"
-    local_port = 6006
-    server_address = (local_ip, local_port)
+    UDP_IP = "127.0.0.1"
+    UDP_PORT = 6006
+    SERVER_ADDR = (UDP_IP, UDP_PORT)
 
     # create a client socket
     client_socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
 
     def __init__(self, user_name: str):
         self.name = user_name
-        self.connect_server()
-        self.login(user_name)
-    
+        #self.connect_server()
+       
     def connect_server(self) -> None:
-        self.client_socket.connect(self.server_address)
+        self.client_socket.connect(self.SERVER_ADDR)
 
-    def login(self, user_name: str) -> None:
-        message = user_name
-        self.client_socket.send(message.encode('utf-8'))
-        self.get_response()
-    
-    def get_response(self):
-        data, server = self.client_socket.recvfrom(1024)
-        unpickled_data = pickle.loads(data)
-        print(f"{unpickled_data}") 
-   
+    def get_response(self, payload):
+        self.client_socket.sendto(payload, self.SERVER_ADDR)
+        try:
+            self.client_socket.settimeout(5)
+            data, addr = self.client_socket.recvfrom(1024)
+            unpickled_data = pickle.loads(data)
+            print(f"Received response: '{unpickled_data["message"]}' from {addr}")
+        except socket.timeout:
+            print("No response received from server within timeout period.")
+
+    def login(self) -> None:
+        user_name = self.name
+        payload = pickle.dumps({"user_name": user_name, "mode": "login"})
+        self.get_response(payload)
+
     def listen_to_input(self):
-        self.prompt()
-        input = sys.stdin.readline()
-        result = self.parse_input(input)
+        while True:
+            self.prompt()
+            input = sys.stdin.readline()
+            result = self.parse_input(input)
         
     def prompt(self):
         sys.stdout.write("% ")
@@ -50,30 +55,16 @@ class Client:
                 self.send_message(message, receiver)            
 
     def logout(self, name):
-        payload = pickle.dumps(name)
-        self.client_socket.sendto(payload, server_address)
-        try:
-            self.client_socket.settimeout(5)
-            data, addr = self.client_socket.recvfrom(1024)
-            unpickled_data = pickle.loads(data)
-            print(f"Received response: '{unpickled_data["response"]}' from {addr}")
-        except socket.timeout:
-            print("No response received from server within timeout period.")
-    
+        payload = pickle.dumps({"user_name": name, "mode": "logout"})
+        self.get_response(payload)
+  
     def send_message(self, message, receiver):
         payload = pickle.dumps({"message": message, "sender": self.name, "receiver": receiver})
-        self.client_socket.sendto(payload, server_address)
-        try:
-             self.client_socket.settimeout(5)
-             data, addr = self.client_socket.recvfrom(1024)
-             unpickled_data = pickle.loads(data)
-             print(f"Receive response: '{unpickled_data["response"] from {addr}")
-        except socket.timeout:
-             print("No response received from server within timeout period.")
-
-     
-xi = Client("Xi")
-
+        self.get_response(payload)
+      
+xi = Client("xi")
+xi.login()
+xi.listen_to_input()
 """
 client                                         server
 create socket
