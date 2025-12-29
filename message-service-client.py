@@ -1,6 +1,7 @@
 import sys
 import socket
 import pickle
+import asyncio
 
 class Client:
     UDP_IP = "127.0.0.1"
@@ -12,59 +13,93 @@ class Client:
 
     def __init__(self, user_name: str):
         self.name = user_name
+        self.queue = asyncio.Queue()
+        self.loggedin = False
         #self.connect_server()
-       
+        
+    async def start(self):
+        print("Asyncio started!")
+        await asyncio.gather(self.listen_to_message(), self.consumer(), self.listen_to_input())
+
     def connect_server(self) -> None:
         self.client_socket.connect(self.SERVER_ADDR)
 
-    def get_response(self, payload):
+    async def consumer(self):
+        print("consumer: started!")
+        while self.loggedin:
+            print("client: consuming message")
+            payload = await self.queue.get()
+            print(f"client: get the message from queue--{payload}")
+            if "sender" in payload:
+                print(f"{payload['sender']}: {payload['message']}")
+
+    async def listen_to_message(self):
+        while self.loggedin:
+            data, addr = self.client_socket.recvfrom(1024)
+            unpickled_data = pickle.loads(data)
+            print(f"listen_to_message: queue = {self.queue}")
+            await self.queue.put(unpickled_data)
+            print(f"listen_to_message: queue = {self.queue}")
+
+    async def listen_to_input(self):
+        while True:
+            self.prompt()
+            input = sys.stdin.readline()
+            result = await self.parse_input(input)
+
+    async def get_response(self, payload):
+        print("get_response: sending message to server.") 
         self.client_socket.sendto(payload, self.SERVER_ADDR)
         try:
             self.client_socket.settimeout(5)
             data, addr = self.client_socket.recvfrom(1024)
             unpickled_data = pickle.loads(data)
-            print(f"Received response: '{unpickled_data["message"]}' from {addr}")
+            print(f"get_response: Received response: '{unpickled_data}' from {addr}")
+            return {'status': 'success'}
         except socket.timeout:
-            print("No response received from server within timeout period.")
+            print("get_response: No response received from server within timeout period.")
+            return {'status': 'fail'}
 
-    def login(self) -> None:
+    async def login(self) -> None:
         user_name = self.name
         payload = pickle.dumps({"user_name": user_name, "mode": "login"})
-        self.get_response(payload)
+        response = await self.get_response(payload)
+        print(f"{response=}")
+        if response['status'] == "success":
+            self.loggedin = True 
+        print(f"{self.loggedin} = ")
 
-    def listen_to_input(self):
-        while True:
-            self.prompt()
-            input = sys.stdin.readline()
-            result = self.parse_input(input)
-        
+    async def logout(self, name):
+        payload = pickle.dumps({"user_name": name, "mode": "logout"})
+        response =  await self.get_response(payload)
+        if response['status'] == "success":
+            self.loggedin = False
+
     def prompt(self):
         sys.stdout.write("% ")
         sys.stdout.flush()
 
-    def parse_input(self, input):
-        if input.lower() == "exit":
+    async def parse_input(self, input):
+        line = input.strip()
+        if line.lower() == "exit":
             self.logout(self.name)
         else:
-            line = input.strip()
             members = line.split()
-            if len(members) != 2:
-                print("Bad input! Enter message and the user name of the receiver.")
+            if len(members) < 2:
+                print("parse_input: Bad input! Enter message and the user name of the receiver.")
             else:
                 message, receiver = list(members)
-                self.send_message(message, receiver)            
+                print("parse_input: success.")
+                await self.send_message(message, receiver)            
 
-    def logout(self, name):
-        payload = pickle.dumps({"user_name": name, "mode": "logout"})
-        self.get_response(payload)
-  
-    def send_message(self, message, receiver):
+    async def send_message(self, message, receiver):
+        print("send_message: preping payload...")
         payload = pickle.dumps({"message": message, "sender": self.name, "receiver": receiver})
-        self.get_response(payload)
+        await self.get_response(payload)
       
-xi = Client("xi")
-xi.login()
-xi.listen_to_input()
+eric = Client("eric")
+asyncio.run(eric.login())
+asyncio.run(eric.start())
 """
 client                                         server
 create socket
