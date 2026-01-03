@@ -1,110 +1,117 @@
-import sys
+import argparse
 import socket
 import pickle
 import asyncio
+from prompt_toolkit import PromptSession
+from prompt_toolkit.patch_stdout import patch_stdout
 
+class UDPClientProtocol:
+    def __init__(self, queue, message, on_con_lost, login_future):
+        self.queue = queue
+        self.message = message
+        self.on_con_lost = on_con_lost
+        self.transport = None
+        self.login_future = login_future
+   
+    def connection_made(self, transport):
+        self.transport = transport
+        self.transport.sendto(pickle.dumps(self.message))
+
+    def datagram_received(self, data, addr):
+        unpickled_data = pickle.loads(data)
+        print(unpickled_data)
+        if "mode" in unpickled_data and unpickled_data["mode"] == "login":
+            if unpickled_data["status"] == "success":
+                self.login_future.set_result(True)
+        elif "mode" in unpickled_data and unpickled_data["mode"] == "logout":
+            if unpickled_data["status"] == "success":
+                pass
+        else:
+            self.queue.put_nowait(unpickled_data)
+           
+    def error_received(self, exc):
+        print(f"Error received: {exc}")
+
+    def connection_lost(self, exc):
+        print("Connection closed")
+        self.on_con_lost.set_result(True)
+        
 class Client:
     UDP_IP = "127.0.0.1"
     UDP_PORT = 6006
     SERVER_ADDR = (UDP_IP, UDP_PORT)
 
-    # create a client socket
-    client_socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-
     def __init__(self, user_name: str):
         self.name = user_name
-        self.queue = asyncio.Queue()
         self.loggedin = False
-        #self.connect_server()
-        
-    async def start(self):
-        print("Asyncio started!")
-        await asyncio.gather(self.listen_to_message(), self.consumer(), self.listen_to_input())
-
-    def connect_server(self) -> None:
-        self.client_socket.connect(self.SERVER_ADDR)
-
-    async def consumer(self):
-        print("consumer: started!")
-        while self.loggedin:
-            print("client: consuming message")
-            payload = await self.queue.get()
-            print(f"client: get the message from queue--{payload}")
-            if "sender" in payload:
-                print(f"{payload['sender']}: {payload['message']}")
-
-    async def listen_to_message(self):
-        while self.loggedin:
-            data, addr = self.client_socket.recvfrom(1024)
-            unpickled_data = pickle.loads(data)
-            print(f"listen_to_message: queue = {self.queue}")
-            await self.queue.put(unpickled_data)
-            print(f"listen_to_message: queue = {self.queue}")
-
-    async def listen_to_input(self):
+        self.session = PromptSession()
+        self.queue = asyncio.Queue()
+    
+    async def processor(self):
         while True:
-            self.prompt()
-            input = sys.stdin.readline()
-            result = await self.parse_input(input)
+            payload = await self.queue.get()
+            await self.process_payload(payload)
 
-    async def get_response(self, payload):
-        print("get_response: sending message to server.") 
-        self.client_socket.sendto(payload, self.SERVER_ADDR)
-        try:
-            self.client_socket.settimeout(5)
-            data, addr = self.client_socket.recvfrom(1024)
-            unpickled_data = pickle.loads(data)
-            print(f"get_response: Received response: '{unpickled_data}' from {addr}")
-            return {'status': 'success'}
-        except socket.timeout:
-            print("get_response: No response received from server within timeout period.")
-            return {'status': 'fail'}
+    async def process_payload(self, payload):
+        if "message" in payload:
+            print(f"{payload["sender"]}: {payload["message"]}")
 
-    async def login(self) -> None:
-        user_name = self.name
-        payload = pickle.dumps({"user_name": user_name, "mode": "login"})
-        response = await self.get_response(payload)
-        print(f"{response=}")
-        if response['status'] == "success":
-            self.loggedin = True 
-        print(f"{self.loggedin} = ")
+    async def login(self, on_con_lost, loop):
+        login_request = {"user_name": self.name, "mode": "login"}
+        login_future = asyncio.Future(loop=loop)
+        transport, protocol = await loop.create_datagram_endpoint(
+            lambda: UDPClientProtocol(self.queue, login_request, on_con_lost, login_future),
+            remote_addr = self.SERVER_ADDR
+        )
+        await login_future
+        if login_future.result():
+            self.loggedin = True
 
-    async def logout(self, name):
-        payload = pickle.dumps({"user_name": name, "mode": "logout"})
-        response =  await self.get_response(payload)
-        if response['status'] == "success":
-            self.loggedin = False
-
-    def prompt(self):
-        sys.stdout.write("% ")
-        sys.stdout.flush()
-
-    async def parse_input(self, input):
-        line = input.strip()
+    async def parse_request(self, request, loop):
+        line = request.strip()
         if line.lower() == "exit":
-            self.logout(self.name)
+            parsed_request = {"user_name": self.name, "mode": "logout"}
         else:
             members = line.split()
             if len(members) < 2:
-                print("parse_input: Bad input! Enter message and the user name of the receiver.")
-            else:
-                message, receiver = list(members)
-                print("parse_input: success.")
-                await self.send_message(message, receiver)            
+                print("parse_request: Bad messaging input! Enter message and the user name of the receiver!")
+            message, receiver = members
+            parsed_request = {"sender": self.name, "message": message, "receiver": receiver}
+        return parsed_request
 
-    async def send_message(self, message, receiver):
-        print("send_message: preping payload...")
-        payload = pickle.dumps({"message": message, "sender": self.name, "receiver": receiver})
-        await self.get_response(payload)
-      
-eric = Client("eric")
-asyncio.run(eric.login())
-asyncio.run(eric.start())
-"""
-client                                         server
-create socket
-log in with user name                          validate and record the port number for this user name
-get online users list                          update and broadcast the list of online users                           
-wait for input (receiver and message)          send the message to the receiver
-listen to the server                          
-"""
+    async def get_request_from_prompt(self, loop):
+        request = await self.session.prompt_async("> ")
+        parsed_request = await self.parse_request(request, loop)
+        return parsed_request
+
+    async def send_request(self, on_con_lost, loop):
+        while self.loggedin:
+            parsed_request = await self.get_request_from_prompt(loop)
+            transport, protocol = await loop.create_datagram_endpoint(
+                lambda: UDPClientProtocol(self.queue, parsed_request, on_con_lost, None), 
+                remote_addr = self.SERVER_ADDR
+            )
+# only create datagram endpoint once, move transport and protocol outside of login, logout, and sendrequest, and pass them in as arguments.
+async def main(user):
+    loop = asyncio.get_running_loop()
+    on_con_lost = loop.create_future()
+    task_login = asyncio.create_task(user.login(on_con_lost, loop)) 
+    await task_login
+    await asyncio.gather(user.processor(), user.send_request(on_con_lost, loop))
+
+def parse_args():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--client', type=str)
+    return parser.parse_args()
+
+def the_main_program(args):
+    client_name = args.client
+    client = Client(client_name)
+    with patch_stdout():
+        asyncio.run(main(client))
+if __name__ == "__main__":
+    args = parse_args()
+    the_main_program(args)
+
+
+
