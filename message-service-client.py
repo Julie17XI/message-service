@@ -6,16 +6,15 @@ from prompt_toolkit import PromptSession
 from prompt_toolkit.patch_stdout import patch_stdout
 
 class UDPClientProtocol:
-    def __init__(self, queue, message, on_con_lost, login_future):
+    def __init__(self, queue, message, on_con_lost, login_future=None, logout_future=None):
         self.queue = queue
-        self.message = message
         self.on_con_lost = on_con_lost
         self.transport = None
         self.login_future = login_future
+        self.logout_future = logout_future
    
     def connection_made(self, transport):
         self.transport = transport
-        self.transport.sendto(pickle.dumps(self.message))
 
     def datagram_received(self, data, addr):
         unpickled_data = pickle.loads(data)
@@ -25,7 +24,7 @@ class UDPClientProtocol:
                 self.login_future.set_result(True)
         elif "mode" in unpickled_data and unpickled_data["mode"] == "logout":
             if unpickled_data["status"] == "success":
-                pass
+                self.logout_future.set_result(True)
         else:
             self.queue.put_nowait(unpickled_data)
            
@@ -37,32 +36,31 @@ class UDPClientProtocol:
         self.on_con_lost.set_result(True)
         
 class Client:
-    UDP_IP = "127.0.0.1"
-    UDP_PORT = 6006
-    SERVER_ADDR = (UDP_IP, UDP_PORT)
-
     def __init__(self, user_name: str):
         self.name = user_name
         self.loggedin = False
+        self.do_logout = False
         self.session = PromptSession()
         self.queue = asyncio.Queue()
     
     async def processor(self):
-        while True:
-            payload = await self.queue.get()
-            await self.process_payload(payload)
+        try:
+            while True:
+                payload = await self.queue.get()
+                await self.process_payload(payload)
+                if self.do_logout == True:
+                    break
+        finally:
+            return
 
     async def process_payload(self, payload):
         if "message" in payload:
             print(f"{payload["sender"]}: {payload["message"]}")
 
-    async def login(self, on_con_lost, loop):
+    async def login(self, loop, transport, login_future):
         login_request = {"user_name": self.name, "mode": "login"}
-        login_future = asyncio.Future(loop=loop)
-        transport, protocol = await loop.create_datagram_endpoint(
-            lambda: UDPClientProtocol(self.queue, login_request, on_con_lost, login_future),
-            remote_addr = self.SERVER_ADDR
-        )
+        print("sending login request")
+        transport.sendto(pickle.dumps(login_request))
         await login_future
         if login_future.result():
             self.loggedin = True
@@ -84,20 +82,47 @@ class Client:
         parsed_request = await self.parse_request(request, loop)
         return parsed_request
 
-    async def send_request(self, on_con_lost, loop):
-        while self.loggedin:
-            parsed_request = await self.get_request_from_prompt(loop)
-            transport, protocol = await loop.create_datagram_endpoint(
-                lambda: UDPClientProtocol(self.queue, parsed_request, on_con_lost, None), 
-                remote_addr = self.SERVER_ADDR
-            )
+    async def send_request(self, loop, transport):
+        try:
+            while self.loggedin:
+                parsed_request = await self.get_request_from_prompt(loop)
+                transport.sendto(pickle.dumps(parsed_request))
+        finally:
+            return
+
+    async def logout(self, logout_future):
+        await logout_future
+        print(f"logout_future: {logout_future.result()}")
+        if logout_future.result():
+            self.loggedin = False
+            self.do_logout = True
+
+
 # only create datagram endpoint once, move transport and protocol outside of login, logout, and sendrequest, and pass them in as arguments.
 async def main(user):
+    UDP_IP = "127.0.0.1"
+    UDP_PORT = 6006
+    SERVER_ADDR = (UDP_IP, UDP_PORT)
+
     loop = asyncio.get_running_loop()
     on_con_lost = loop.create_future()
-    task_login = asyncio.create_task(user.login(on_con_lost, loop)) 
+    login_future = asyncio.Future(loop=loop)
+    logout_future = asyncio.Future(loop=loop)
+    transport, protocol = await loop.create_datagram_endpoint(
+        lambda: UDPClientProtocol(user.queue, None, on_con_lost, login_future=login_future, logout_future=logout_future), 
+        remote_addr = SERVER_ADDR
+    )
+
+    task_login = asyncio.create_task(user.login(loop, transport, login_future)) 
     await task_login
-    await asyncio.gather(user.processor(), user.send_request(on_con_lost, loop))
+    other_tasks = asyncio.gather(user.processor(), user.send_request(loop, transport))
+    logout_task = asyncio.create_task(user.logout(logout_future))
+    await logout_task
+    other_tasks.cancel()
+    try:
+        await other_tasks
+    except asyncio.CancelledError:
+        print(f"Logged out!")
 
 def parse_args():
     parser = argparse.ArgumentParser()
